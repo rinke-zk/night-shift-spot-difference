@@ -1,83 +1,42 @@
-// NIGHT SHIFT — AGV Warehouse Spot the Difference
-// Entrypoint: serves the static game locally and sanity-checks its assets.
-// Run: node main.ts [port]   (Node 22.18+ strips types natively)
-// With no port argument it verifies every asset exists, prints how to play,
-// and exits 0 — safe for automated checks that just run the entrypoint twice.
+// NIGHT SHIFT — AGV Warehouse Spot the Difference (make.fun entrypoint)
+// Hands the game in: copies game/ and screenshots/ beside this file into the
+// output directory (/output in the grader, MAKEFUN_OUTPUT_DIR elsewhere) and
+// writes dossier.json there with the vendored make.fun library.
+// Run: node main.ts   (Node 22.18+)
 
-import { createServer } from "node:http";
-import { readFile, stat } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildDossier, type DossierCaps } from "./vendor/makefun-game.ts";
 
-const root: string = fileURLToPath(new URL(".", import.meta.url));
+const here: string = fileURLToPath(new URL(".", import.meta.url));
+const out: string = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-const assets: string[] = [
-  "index.html",
-  "css/style.css",
-  "js/differences.js",
-  "js/renderer.js",
-  "js/scenes.js",
-  "js/audio.js",
-  "js/game-state.js",
-];
+for (const part of ["game", "screenshots"]) {
+  if (!existsSync(join(here, part))) {
+    console.error(`missing ${part}/ beside main.ts`);
+    process.exit(1);
+  }
+}
 
-const types: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".png": "image/png",
-  ".md": "text/markdown; charset=utf-8",
+mkdirSync(out, { recursive: true });
+cpSync(join(here, "game"), join(out, "game"), { recursive: true });
+cpSync(join(here, "screenshots"), join(out, "screenshots"), { recursive: true });
+
+// Caps from the competition kit: dossier text 160 KiB, at most 4 screenshots
+// of 256 KiB each, game tree within the grader's file/byte limits.
+const caps: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
 };
 
-async function checkAssets(): Promise<void> {
-  for (const rel of assets) {
-    const info = await stat(join(root, rel));
-    if (!info.isFile() || info.size === 0) {
-      throw new Error(`missing or empty asset: ${rel}`);
-    }
-  }
-  const html: string = await readFile(join(root, "index.html"), "utf8");
-  if (!html.includes("NIGHT SHIFT")) {
-    throw new Error("index.html does not look like the game page");
-  }
-}
-
-async function main(): Promise<void> {
-  await checkAssets();
-  const portArg: string | undefined = process.argv[2];
-  if (portArg === undefined) {
-    console.log("NIGHT SHIFT — AGV Warehouse Spot the Difference");
-    console.log(`assets ok (${assets.length} files). 3 sets x 10 differences.`);
-    console.log("play: open index.html, or serve it with: node main.ts 8080");
-    return;
-  }
-  const port: number = Number(portArg);
-  const server = createServer(async (req, res) => {
-    const urlPath: string = decodeURIComponent(
-      new URL(req.url ?? "/", "http://localhost").pathname,
-    );
-    const rel: string = normalize(urlPath === "/" ? "index.html" : urlPath.slice(1));
-    if (rel.startsWith("..")) {
-      res.writeHead(403).end("forbidden");
-      return;
-    }
-    try {
-      const body: Buffer = await readFile(join(root, rel));
-      res
-        .writeHead(200, {
-          "content-type": types[extname(rel)] ?? "application/octet-stream",
-        })
-        .end(body);
-    } catch {
-      res.writeHead(404).end("not found");
-    }
-  });
-  server.listen(port, () => {
-    console.log(`NIGHT SHIFT serving at http://localhost:${port}/`);
-  });
-}
-
-main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : err);
+try {
+  writeFileSync(join(out, "dossier.json"), buildDossier(out, caps));
+  console.log("NIGHT SHIFT handed in: game/, screenshots/ and dossier.json written to", out);
+} catch (err) {
+  console.error("dossier refused:", err instanceof Error ? err.message : err);
   process.exit(1);
-});
+}
